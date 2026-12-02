@@ -1,19 +1,24 @@
 import { signWebhookPayload } from "@notionhq/client";
 import { describe, expect, it, vi } from "vitest";
 import type { NotionGateway } from "./gateway";
-import { handleNotionWebhook, triggerDeployHook, type WebhookDeps } from "./webhook";
+import { handleNotionWebhook, PUBLISH_WORKFLOW_URL, triggerDeployHook, triggerPublishWorkflow, type WebhookDeps } from "./webhook";
 
 const TOKEN = "secret_test";
 const event = (type: string, extra: object = {}) => JSON.stringify({ type, entity: { id: "p1", type: "page" }, data: { parent: { id: "db", type: "database" }, ...extra } });
 
-function deps(status: string | null = "Publicado"): WebhookDeps & { deployed: number; logs: string[] } {
+function deps(status: string | null = "Publicado"): WebhookDeps & { deployed: number; scheduled: number; logs: string[] } {
   const d = {
     verificationToken: TOKEN,
     gateway: { getPageState: async () => (status === null ? null : { inTrash: false, status, statusPropertyId: "O2dmOw" }) } as unknown as NotionGateway,
     deployed: 0,
+    scheduled: 0,
     logs: [] as string[],
     deploy: async () => {
       d.deployed += 1;
+      return true;
+    },
+    scheduleDeploy: async () => {
+      d.scheduled += 1;
       return true;
     },
     log: (m: string) => d.logs.push(m),
@@ -47,21 +52,42 @@ describe("handleNotionWebhook", () => {
     expect((await handleNotionWebhook(event("page.content_updated"), "sha256=x", d)).status).toBe(503);
   });
 
-  it("con firma válida despliega solo al publicar o despublicar, no al editar", async () => {
+  it("con firma válida despliega al momento al publicar o despublicar", async () => {
     const d = deps("Publicado");
     const body = event("page.properties_updated", { updated_properties: ["O2dmOw"] });
     const sig = await signWebhookPayload({ body, verificationToken: TOKEN });
     expect(await handleNotionWebhook(body, sig, d)).toEqual({ status: 200, body: { ok: true, deployed: true } });
-    expect(d.deployed).toBe(1);
-
-    const edit = event("page.content_updated");
-    const editSig = await signWebhookPayload({ body: edit, verificationToken: TOKEN });
-    const editing = deps("Publicado");
-    expect((await handleNotionWebhook(edit, editSig, editing)).body.deployed).toBe(false);
-    expect(editing.deployed).toBe(0);
+    expect([d.deployed, d.scheduled]).toEqual([1, 0]);
 
     const gone = deps(null);
-    expect((await handleNotionWebhook(edit, editSig, gone)).body.deployed).toBe(true);
+    expect((await handleNotionWebhook(body, sig, gone)).body.deployed).toBe(true);
+  });
+
+  it("agrupa las ediciones de una página publicada en el workflow, y las de borradores no despliegan", async () => {
+    const body = event("page.content_updated");
+    const sig = await signWebhookPayload({ body, verificationToken: TOKEN });
+    const d = deps("Publicado");
+    expect(await handleNotionWebhook(body, sig, d)).toEqual({ status: 200, body: { ok: true, deployed: false, scheduled: true } });
+    expect([d.deployed, d.scheduled]).toEqual([0, 1]);
+
+    const draft = deps("En proceso");
+    expect(await handleNotionWebhook(body, sig, draft)).toEqual({ status: 200, body: { ok: true, deployed: false } });
+    expect([draft.deployed, draft.scheduled]).toEqual([0, 0]);
+  });
+
+  it("si el workflow no está configurado o falla, despliega al momento", async () => {
+    const body = event("page.content_updated");
+    const sig = await signWebhookPayload({ body, verificationToken: TOKEN });
+    const unset = deps("Publicado");
+    unset.scheduleDeploy = async () => false;
+    expect((await handleNotionWebhook(body, sig, unset)).body).toEqual({ ok: true, deployed: true });
+    expect(unset.deployed).toBe(1);
+
+    const failing = deps("Publicado");
+    failing.scheduleDeploy = async () => Promise.reject(new Error("GitHub respondió 401"));
+    expect((await handleNotionWebhook(body, sig, failing)).body).toEqual({ ok: true, deployed: true });
+    expect(failing.deployed).toBe(1);
+    expect(failing.logs.join("\n")).toContain("401");
   });
 
   it("si el Deploy Hook está saturado responde 200 sin desplegar, para que Notion no pause la suscripción", async () => {
@@ -90,6 +116,24 @@ describe("triggerDeployHook", () => {
     expect(await triggerDeployHook("https://x")).toBe(false); // saturado: no es un error, lo decide quien llama
     vi.stubGlobal("fetch", async () => new Response("", { status: 500 }));
     await expect(triggerDeployHook("https://x")).rejects.toThrow(/500/);
+    vi.unstubAllGlobals();
+  });
+});
+
+describe("triggerPublishWorkflow", () => {
+  it("lanza el workflow en main con el token, devuelve false sin token y falla si GitHub responde error", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await triggerPublishWorkflow("ghp_x")).toBe(true);
+    const [url, init = {}] = fetchMock.mock.calls[0];
+    expect(url).toBe(PUBLISH_WORKFLOW_URL);
+    expect(init.method).toBe("POST");
+    expect((init.headers as Record<string, string>).Authorization).toBe("Bearer ghp_x");
+    expect(JSON.parse(init.body as string)).toEqual({ ref: "main" });
+    expect(await triggerPublishWorkflow(undefined)).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    vi.stubGlobal("fetch", async () => new Response("", { status: 403 }));
+    await expect(triggerPublishWorkflow("ghp_x")).rejects.toThrow(/403/);
     vi.unstubAllGlobals();
   });
 });

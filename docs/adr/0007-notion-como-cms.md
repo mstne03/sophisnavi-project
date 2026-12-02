@@ -26,11 +26,15 @@ estático con SEO completo (canonical, Open Graph, JSON-LD, hreflang, sitemap).
    `data/content/content.json`. Sin `NOTION_TOKEN` el build usa el JSON versionado: el CI de forks y los clones sin
    credenciales siguen funcionando.
 3. **Publicar = disparar un build.** `POST /api/notion/webhook` recibe los eventos de Notion, verifica la firma HMAC-SHA256
-   con el `verification_token`, consulta el estado de la página y, solo si se publica, despublica, borra, restaura o mueve
-   (`src/application/content/publishDecision.ts`), llama al Deploy Hook de Vercel. Editar una página ya publicada no dispara
-   build: Notion manda eventos continuos mientras se escribe, y cada build era un despliegue más guardado en Vercel (llegaron
-   a ocupar 10 GB de almacenamiento de funciones). Esas ediciones las publica la red de seguridad diaria (punto 5). El límite
-   del hook es de 60 disparos por hora.
+   con el `verification_token`, consulta el estado de la página y decide (`src/application/content/publishDecision.ts`):
+   - **Publicar, despublicar, borrar, restaurar o mover:** llama al Deploy Hook de Vercel al momento.
+   - **Editar una página publicada** (texto u otras propiedades): Notion manda eventos sin parar mientras se escribe, y un
+     build por evento llenó 10 GB de almacenamiento de funciones en Vercel. El webhook lanza el workflow
+     `.github/workflows/notion-publish.yml`, que espera 5 minutos y llama al Deploy Hook; cada lanzamiento cancela al que
+     esperaba (`concurrency` + `cancel-in-progress`), así que una sesión de edición acaba en un único build. Si el workflow
+     no se puede lanzar (sin token o GitHub falla), se despliega al momento.
+   - **Borradores:** nada.
+   El límite del hook es de 60 disparos por hora.
 4. **Si Notion falla, el build falla** y Vercel conserva el despliegue anterior. Nunca se publica una web a medias.
 5. **Red de seguridad diaria.** Un evento se puede perder: el Deploy Hook responde 429 en una ráfaga de ediciones, Notion
    pausa una suscripción que recibe errores, o el aviso llega cuando ya hay un build leyendo una versión anterior. Pasó el
@@ -40,13 +44,13 @@ estático con SEO completo (canonical, Open Graph, JSON-LD, hreflang, sitemap).
    si hay cambios que afectan a lo publicado relanza el build. Variable: `CRON_SECRET`.
 
 Variables (solo servidor): `NOTION_TOKEN` (integración interna de solo lectura, compartida únicamente con la base de datos; en el portal de Notion se llama «conexión» de tipo API Token, no un *personal access token*),
-`NOTION_WEBHOOK_SECRET`, `VERCEL_DEPLOY_HOOK_URL`, `CRON_SECRET`. Ver `.env.example`.
+`NOTION_WEBHOOK_SECRET`, `VERCEL_DEPLOY_HOOK_URL`, `CRON_SECRET`, `GITHUB_DISPATCH_TOKEN` (token de grano fino de GitHub con
+«Actions: write» solo en este repositorio). En GitHub, el secreto de Actions `VERCEL_DEPLOY_HOOK_URL`. Ver `.env.example`.
 
 ## Consequences
 
 - Entre que Sofi marca `Publicado` y la web cambia pasan unos minutos (el build), no segundos.
-- Corregir una página ya publicada tarda hasta un día en verse (la sincronización de las 05:00 UTC). Para publicarlo antes,
-  se llama a mano a `GET /api/notion/sync` con `Authorization: Bearer <CRON_SECRET>`.
+- Corregir una página ya publicada tarda unos minutos más: 5 desde la última edición, más el build.
 - El contenido de Notion es entrada no confiable: se renderiza con `react-markdown` + `rehype-sanitize`, sin HTML crudo,
   con enlaces externos `rel="noopener noreferrer"`. Las imágenes se sirven desde el dominio propio (las URL de Notion caducan).
 - `data/content/content.json` y `public/content/**` se versionan como instantánea; cada build con token los regenera.
