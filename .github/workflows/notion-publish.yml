@@ -1,0 +1,29 @@
+name: Publicar ediciones de Notion
+
+# Agrupa las ediciones de páginas publicadas en un único build (ADR-0007). /api/notion/webhook lanza este workflow con
+# cada edición; un lanzamiento nuevo cancela el que estaba esperando, así que el Deploy Hook solo se llama cuando Sofi
+# lleva PUBLISH_DELAY_SECONDS sin tocar nada. Secreto: VERCEL_DEPLOY_HOOK_URL (el mismo Deploy Hook que usa Vercel).
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: notion-publish
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PUBLISH_DELAY_SECONDS: 300
+    steps:
+      - name: Esperar a que terminen las ediciones
+        run: sleep "$PUBLISH_DELAY_SECONDS"
+      - name: Lanzar el build en Vercel
+        env:
+          DEPLOY_HOOK: ${{ secrets.VERCEL_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "$DEPLOY_HOOK" ]; then echo "::error::Falta el secreto VERCEL_DEPLOY_HOOK_URL"; exit 1; fi
+          curl -fsS -X POST "$DEPLOY_HOOK" -o /dev/null
