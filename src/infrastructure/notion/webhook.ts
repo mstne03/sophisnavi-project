@@ -5,14 +5,15 @@ import type { NotionGateway } from "./gateway";
 export type WebhookDeps = {
   verificationToken: string | undefined; // NOTION_WEBHOOK_SECRET
   gateway: NotionGateway;
-  deploy: () => Promise<boolean>; // POST al Deploy Hook de Vercel; false = Vercel lo rechazó por saturación (429)
+  deploy: () => Promise<boolean>; // build con tope (deployGuard); false = no se lanzó (tope de builds o hook saturado)
   log?: (msg: string) => void;
 };
 
 export type WebhookResult = { status: number; body: { ok: boolean; deployed?: boolean; reason?: string } };
 
 // Recibe un evento de Notion y, si afecta a lo publicado, dispara un build (ADR-0007).
-// 1) Alta de la suscripción: Notion manda {verification_token} sin firma; se registra en los logs para copiarlo a Vercel.
+// 1) Alta de la suscripción: Notion manda {verification_token} sin firma; si NOTION_WEBHOOK_SECRET aún no existe, se
+//    registra en los logs para copiarlo a Vercel (para rehacer la suscripción, borrar antes la variable).
 // 2) Eventos: firma HMAC-SHA256 del cuerpo crudo con ese token; sin firma válida, 401 y nada más.
 export async function handleNotionWebhook(rawBody: string, signature: string | null, deps: WebhookDeps): Promise<WebhookResult> {
   const log = deps.log ?? (() => {});
@@ -23,7 +24,8 @@ export async function handleNotionWebhook(rawBody: string, signature: string | n
     return { status: 400, body: { ok: false, reason: "invalid json" } };
   }
   if (isVerification(json)) {
-    log(`notion-webhook: verification_token recibido: ${json.verification_token}`);
+    // Solo se registra mientras falta el secreto (alta de la suscripción): después, cualquiera podría llenar los logs.
+    if (!deps.verificationToken) log(`notion-webhook: verification_token recibido: ${json.verification_token}`);
     return { status: 200, body: { ok: true } };
   }
   if (!deps.verificationToken) return { status: 503, body: { ok: false, reason: "webhook not configured" } };
@@ -36,11 +38,11 @@ export async function handleNotionWebhook(rawBody: string, signature: string | n
   const deploy = shouldDeploy(json, page);
   log(`notion-webhook: ${json.type} ${json.entity.id} estado=${page?.status ?? "-"} → ${deploy ? "deploy" : "ignorado"}`);
   if (!deploy) return { status: 200, body: { ok: true, deployed: false } };
-  // Saturación del hook (ráfaga de ediciones): se responde 200 para que Notion no dé la suscripción por rota. El contenido
-  // se lee en el build, así que los builds ya en cola lo recogen; lo que quede, lo recoge la sincronización programada.
+  // Tope de builds o hook saturado: se responde 200 para que Notion no dé la suscripción por rota. El contenido se lee en el
+  // build, así que lo recoge el siguiente build o la sincronización programada.
   if (!(await deps.deploy())) {
-    log("notion-webhook: Deploy Hook saturado (429), el cambio lo recogerá un build posterior o la sincronización diaria");
-    return { status: 200, body: { ok: true, deployed: false, reason: "deploy hook rate limited" } };
+    log("notion-webhook: build no lanzado (tope de builds o Deploy Hook saturado), lo recogerá la sincronización programada");
+    return { status: 200, body: { ok: true, deployed: false, reason: "deploy deferred" } };
   }
   return { status: 200, body: { ok: true, deployed: true } };
 }

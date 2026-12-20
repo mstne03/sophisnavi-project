@@ -25,16 +25,17 @@ describe("shouldDeploy", () => {
     expect(shouldDeploy(ev("page.properties_updated", ["O2dmOw"]), published)).toBe(true);
   });
 
-  it("con otras propiedades, solo despliega si la página está publicada", () => {
+  it("otras propiedades no despliegan al momento, ni en páginas publicadas: las recoge el cron", () => {
     expect(shouldDeploy(ev("page.properties_updated", ["title"]), draft)).toBe(false);
-    expect(shouldDeploy(ev("page.properties_updated", ["title"]), published)).toBe(true);
-    expect(shouldDeploy(ev("page.properties_updated"), { ...published, statusPropertyId: null })).toBe(true);
+    expect(shouldDeploy(ev("page.properties_updated", ["title"]), published)).toBe(false);
+    expect(shouldDeploy(ev("page.properties_updated"), { ...published, statusPropertyId: null })).toBe(false);
   });
 
-  it("el contenido solo cuenta si la página está publicada", () => {
+  it("editar el contenido nunca despliega desde el webhook; una página que nace publicada sí", () => {
     expect(shouldDeploy(ev("page.content_updated"), draft)).toBe(false);
-    expect(shouldDeploy(ev("page.content_updated"), published)).toBe(true);
+    expect(shouldDeploy(ev("page.content_updated"), published)).toBe(false);
     expect(shouldDeploy(ev("page.created"), draft)).toBe(false);
+    expect(shouldDeploy(ev("page.created"), published)).toBe(true);
   });
 
   it("ignora bloqueos y tipos desconocidos", () => {

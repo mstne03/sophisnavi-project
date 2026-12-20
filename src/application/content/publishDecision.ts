@@ -1,5 +1,8 @@
-// Decide si un evento de webhook de Notion justifica un despliegue (ADR-0007).
+// Decide si un evento de webhook de Notion justifica un build inmediato (ADR-0007).
 // Pura: el estado de la página lo aporta quien llama, tras consultar la API.
+// Solo los cambios que el lector espera ver al momento (publicar, despublicar, borrar, restaurar, mover) despliegan desde
+// el webhook. Editar una página ya publicada NO: Notion manda eventos sin parar mientras se escribe y cada uno sería un
+// build pagado. Esas ediciones las publica el cron (/api/notion/sync) cuando Sofi lleva unos minutos sin tocar nada.
 
 export type WebhookEventLike = {
   type: string;
@@ -20,14 +23,14 @@ export function shouldDeploy(event: WebhookEventLike, page: PageState): boolean 
     case "page.undeleted":
     case "page.moved":
       return true;
-    case "page.properties_updated": {
-      // Cambió el estado: publica o despublica. Si no, solo importa si ya está publicada.
-      const changedStatus = page.statusPropertyId !== null && (event.data?.updated_properties ?? []).includes(page.statusPropertyId);
-      return changedStatus || page.status === PUBLISHED;
-    }
-    case "page.content_updated":
+    case "page.properties_updated":
+      // Solo si cambió Estado (publica o despublica). El resto de propiedades son ediciones: las recoge el cron.
+      return page.statusPropertyId !== null && (event.data?.updated_properties ?? []).includes(page.statusPropertyId);
     case "page.created":
+      // Una página que nace publicada (p. ej. al duplicar una publicada).
       return page.status === PUBLISHED;
+    case "page.content_updated":
+      return false; // edición: la recoge el cron
     default:
       return false;
   }

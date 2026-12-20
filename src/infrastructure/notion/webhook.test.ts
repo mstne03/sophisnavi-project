@@ -23,12 +23,16 @@ function deps(status: string | null = "Publicado"): WebhookDeps & { deployed: nu
 
 // Protege: sin firma válida nunca se despliega (el endpoint es público); con firma, solo si el evento afecta a lo publicado.
 describe("handleNotionWebhook", () => {
-  it("acepta el alta de la suscripción y deja el token en los logs", async () => {
-    const d = deps();
+  it("acepta el alta de la suscripción y deja el token en los logs solo mientras falta el secreto", async () => {
+    const d = { ...deps(), verificationToken: undefined };
     const r = await handleNotionWebhook(JSON.stringify({ verification_token: "secret_abc" }), null, d);
     expect(r).toEqual({ status: 200, body: { ok: true } });
     expect(d.logs[0]).toContain("secret_abc");
     expect(d.deployed).toBe(0);
+
+    const configured = deps();
+    expect(await handleNotionWebhook(JSON.stringify({ verification_token: "spam" }), null, configured)).toEqual({ status: 200, body: { ok: true } });
+    expect(configured.logs).toEqual([]);
   });
 
   it("rechaza cuerpos que no son JSON, firmas ausentes o incorrectas, y no despliega", async () => {
@@ -47,27 +51,29 @@ describe("handleNotionWebhook", () => {
     expect((await handleNotionWebhook(event("page.content_updated"), "sha256=x", d)).status).toBe(503);
   });
 
-  it("con firma válida despliega solo cuando el cambio afecta a lo publicado", async () => {
+  it("con firma válida despliega al cambiar Estado o desaparecer la página; las ediciones las deja al cron", async () => {
+    const statusChange = event("page.properties_updated", { updated_properties: ["O2dmOw"] });
+    const sigStatus = await signWebhookPayload({ body: statusChange, verificationToken: TOKEN });
     const d = deps("Publicado");
-    const body = event("page.content_updated");
-    const sig = await signWebhookPayload({ body, verificationToken: TOKEN });
-    expect(await handleNotionWebhook(body, sig, d)).toEqual({ status: 200, body: { ok: true, deployed: true } });
+    expect(await handleNotionWebhook(statusChange, sigStatus, d)).toEqual({ status: 200, body: { ok: true, deployed: true } });
     expect(d.deployed).toBe(1);
 
-    const draft = deps("En proceso");
-    expect((await handleNotionWebhook(body, sig, draft)).body.deployed).toBe(false);
-    expect(draft.deployed).toBe(0);
+    const edit = event("page.content_updated");
+    const sigEdit = await signWebhookPayload({ body: edit, verificationToken: TOKEN });
+    const editing = deps("Publicado");
+    expect((await handleNotionWebhook(edit, sigEdit, editing)).body.deployed).toBe(false);
+    expect(editing.deployed).toBe(0);
 
     const gone = deps(null);
-    expect((await handleNotionWebhook(body, sig, gone)).body.deployed).toBe(true);
+    expect((await handleNotionWebhook(edit, sigEdit, gone)).body.deployed).toBe(true);
   });
 
-  it("si el Deploy Hook está saturado responde 200 sin desplegar, para que Notion no pause la suscripción", async () => {
+  it("si el build no se lanza (tope o hook saturado) responde 200, para que Notion no pause la suscripción", async () => {
     const d = { ...deps("Publicado"), deploy: async () => false };
-    const body = event("page.content_updated");
+    const body = event("page.properties_updated", { updated_properties: ["O2dmOw"] });
     const sig = await signWebhookPayload({ body, verificationToken: TOKEN });
-    expect(await handleNotionWebhook(body, sig, d)).toEqual({ status: 200, body: { ok: true, deployed: false, reason: "deploy hook rate limited" } });
-    expect(d.logs.at(-1)).toContain("saturado");
+    expect(await handleNotionWebhook(body, sig, d)).toEqual({ status: 200, body: { ok: true, deployed: false, reason: "deploy deferred" } });
+    expect(d.logs.at(-1)).toContain("sincronización programada");
   });
 
   it("rechaza un JSON firmado que no tiene forma de evento", async () => {

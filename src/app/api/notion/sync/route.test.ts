@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const listPages = vi.fn();
 vi.mock("@/infrastructure/notion/gateway", () => ({ DEFAULT_DATA_SOURCE_ID: "ds", createNotionGateway: () => ({ listPages }) }));
 const hook = vi.fn(async () => true);
-vi.mock("@/infrastructure/notion/webhook", () => ({ triggerDeployHook: () => hook() }));
+vi.mock("@/infrastructure/vercel/publishDeploy", () => ({ publishDeploy: () => () => hook() }));
 
 import { GET } from "./route";
 
