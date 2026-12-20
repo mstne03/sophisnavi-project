@@ -20,4 +20,9 @@ describe("POST /api/notion/webhook", () => {
     vi.stubEnv("NOTION_WEBHOOK_SECRET", "secret");
     expect((await POST(new Request("http://x", { method: "POST", body, headers: { "x-notion-signature": "sha256=00" } }))).status).toBe(401);
   });
+
+  it("no lee cuerpos de más de 64 KB: ningún evento de Notion pesa tanto", async () => {
+    const res = await POST(new Request("http://x", { method: "POST", body: "x", headers: { "content-length": String(65 * 1024) } }));
+    expect(res.status).toBe(413);
+  });
 });

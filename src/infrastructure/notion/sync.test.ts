@@ -11,6 +11,8 @@ function deps(pages: NotionPage[], hookOk = true) {
     gateway: { listPages: async () => pages } as unknown as NotionGateway,
     dataSourceId: "ds",
     builtAt: "2026-10-11T14:30:00.000Z",
+    quietMs: 5 * 60_000,
+    now: () => new Date("2026-10-11T16:00:00.000Z"),
     builtIds: new Set(["a"]),
     deployed: 0,
     logs: [] as string[],
@@ -38,9 +40,16 @@ describe("syncContent", () => {
     expect(d.deployed).toBe(1);
   });
 
-  it("si el Deploy Hook está saturado lo deja para la próxima ejecución", async () => {
+  it("si el build no se lanza (tope o hook saturado) lo deja para la próxima ejecución", async () => {
     const d = deps([page("a", "2026-10-11T14:56:00.000Z")], false);
     expect(await syncContent(d)).toEqual({ stale: ["a"], deployed: false });
-    expect(d.logs.at(-1)).toContain("saturado");
+    expect(d.logs.at(-1)).toContain("próxima ejecución");
+  });
+
+  it("espera mientras Sofi sigue editando: no publica hasta que pasan los minutos de calma", async () => {
+    const d = deps([page("a", "2026-10-11T14:56:00.000Z"), page("b", "2026-10-11T15:57:00.000Z")]);
+    expect(await syncContent(d)).toEqual({ stale: ["a", "b"], deployed: false, waiting: true });
+    expect(d.deployed).toBe(0);
+    expect(d.logs[0]).toContain("en edición");
   });
 });
