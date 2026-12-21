@@ -14,6 +14,14 @@ describe("ServiceWorkerRegister", () => {
     expect(register).toHaveBeenCalledWith("/sw.js", { scope: "/", updateViaCache: "none" });
   });
 
+  it("captura el fallo del registro para no dejar un «Uncaught (in promise)»", () => {
+    const registro = Promise.reject(new TypeError("fallo al descargar"));
+    const catchSpy = vi.spyOn(registro, "catch");
+    vi.stubGlobal("navigator", { serviceWorker: { register: vi.fn().mockReturnValue(registro) } });
+    render(<ServiceWorkerRegister />);
+    expect(catchSpy).toHaveBeenCalledTimes(1);
+  });
+
   it("no hace nada sin serviceWorker", () => {
     vi.stubGlobal("navigator", {});
     expect(() => render(<ServiceWorkerRegister />)).not.toThrow();
